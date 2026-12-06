@@ -58,6 +58,13 @@ local defaults = {
 			["Extract Gas"] = { r = 1, g = 0, b = 0, a = 1 },
 			["Treasure"] = { r = 1, g = 0, b = 0, a = 1 },
 		},
+		filters = {
+			["Mining"] = {},
+			["Herb Gathering"] = {},
+			["Fishing"] = {},
+			["Extract Gas"] = {},
+			["Treasure"] = {},
+		},
 		minimapButton = {
 			hide = false,
 			showBorder = true,
@@ -276,4 +283,30 @@ function FarmerNodes:IsTrackingActive(category)
 	end
 
 	return false
+end
+
+function FarmerNodes:IsNodeFiltered(category, nodeID)
+	if not category or not nodeID then return false end
+	local filters = self.db and self.db.profile and self.db.profile.filters
+	local catFilters = filters and filters[category]
+	return catFilters ~= nil and catFilters[nodeID] == true
+end
+
+function FarmerNodes:SetNodeFiltered(category, nodeID, isFiltered)
+	if not category or not nodeID or not self.db or not self.db.profile then return end
+	self.db.profile.filters = self.db.profile.filters or {}
+	self.db.profile.filters[category] = self.db.profile.filters[category] or {}
+	self.db.profile.filters[category][nodeID] = isFiltered and true or nil
+end
+
+function FarmerNodes:IsNodeVisible(category, nodeID, zoneID)
+	if not category or not nodeID then return true end
+	local displayID = self:GetDisplayNode(category, nodeID, zoneID)
+	if self:IsNodeFiltered(category, displayID) then
+		return false
+	end
+	if displayID ~= nodeID and self:IsNodeFiltered(category, nodeID) then
+		return false
+	end
+	return true
 end

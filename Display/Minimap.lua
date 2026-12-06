@@ -81,6 +81,7 @@ function MinimapModule:OnDisable()
 end
 
 function MinimapModule:OnConfigChanged()
+	self:ClearAllMinimapPins()
 	self:OnDataChanged()
 end
 
@@ -242,26 +243,55 @@ function MinimapModule:UpdateMiniMap(force)
 			if coords then
 				for encoded, nodeID in pairs(coords) do
 					local count = 1
-					if enableGrouping and FarmerNodesDB.clusterCounts[category] and FarmerNodesDB.clusterCounts[category][zoneID] then
-						count = FarmerNodesDB.clusterCounts[category][zoneID][encoded] or 1
-					end
-					local nx, ny = FarmerNodes:DecodeLoc(encoded)
-					local wx, wy = FarmerNodes.HBD:GetWorldCoordinatesFromZone(nx, ny, zoneID)
-					if wx and wy then
-						local dx = wx - playerWorldX
-						local dy = wy - playerWorldY
-						local distSq = dx * dx + dy * dy
-
-						if distSq <= (mapRadius * 1.5) ^ 2 then
-							local pinKey = category .. "_" .. encoded
-							local pin = activePins[pinKey]
-							if not pin then
-								pin = self:GetMinimapPin(encoded, nodeID, category, count)
-								pin.wx = wx
-								pin.wy = wy
-								activePins[pinKey] = pin
+					local effectiveNodeID = nodeID
+					local isVisible = true
+					local subNodes = enableGrouping and FarmerNodesDB.clusterSubNodes[category] and FarmerNodesDB.clusterSubNodes[category][zoneID] and FarmerNodesDB.clusterSubNodes[category][zoneID][encoded]
+					if subNodes then
+						local visibleCount = 0
+						local firstVisibleID = nil
+						local primaryVisible = false
+						for _, subNode in ipairs(subNodes) do
+							if FarmerNodes:IsNodeVisible(category, subNode[2], zoneID) then
+								visibleCount = visibleCount + 1
+								if not firstVisibleID then
+									firstVisibleID = subNode[2]
+								end
+								if subNode[2] == nodeID then
+									primaryVisible = true
+								end
 							end
-							keepPins[pinKey] = true
+						end
+						if visibleCount == 0 then
+							isVisible = false
+						else
+							count = visibleCount
+							if not primaryVisible and firstVisibleID then
+								effectiveNodeID = firstVisibleID
+							end
+						end
+					elseif not FarmerNodes:IsNodeVisible(category, nodeID, zoneID) then
+						isVisible = false
+					end
+
+					if isVisible then
+						local nx, ny = FarmerNodes:DecodeLoc(encoded)
+						local wx, wy = FarmerNodes.HBD:GetWorldCoordinatesFromZone(nx, ny, zoneID)
+						if wx and wy then
+							local dx = wx - playerWorldX
+							local dy = wy - playerWorldY
+							local distSq = dx * dx + dy * dy
+
+							if distSq <= (mapRadius * 1.5) ^ 2 then
+								local pinKey = category .. "_" .. encoded
+								local pin = activePins[pinKey]
+								if not pin then
+									pin = self:GetMinimapPin(encoded, effectiveNodeID, category, count)
+									pin.wx = wx
+									pin.wy = wy
+									activePins[pinKey] = pin
+								end
+								keepPins[pinKey] = true
+							end
 						end
 					end
 				end

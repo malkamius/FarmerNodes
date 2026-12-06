@@ -99,49 +99,61 @@ function WorldMapModule.WorldMapDataProvider:RefreshAllData(fromOnShow)
 						local subNodes = FarmerNodesDB.clusterSubNodes[category] and FarmerNodesDB.clusterSubNodes[category][mapID] and FarmerNodesDB.clusterSubNodes[category][mapID][clusterEncoded]
 
 						if count > 1 and subNodes then
-							-- Find most common node in cluster
-							local nodeCounts = {}
-							local maxCount = 0
-							local maxNodeID = nodeID
+							local visibleSubNodes = {}
 							for _, subNode in ipairs(subNodes) do
-								local subNodeID = subNode[2]
-								nodeCounts[subNodeID] = (nodeCounts[subNodeID] or 0) + 1
-								if nodeCounts[subNodeID] > maxCount then
-									maxCount = nodeCounts[subNodeID]
-									maxNodeID = subNodeID
+								if FarmerNodes:IsNodeVisible(category, subNode[2], mapID) then
+									table.insert(visibleSubNodes, subNode)
 								end
 							end
 
-							-- 1. Create a cluster center pin
-							local centerPin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", clusterEncoded, maxNodeID, category, mapID, count, true)
-							centerPin.childPins = centerPin.childPins or {}
-							wipe(centerPin.childPins)
-							table.insert(worldmapPins, centerPin)
+							if #visibleSubNodes == 1 then
+								local pin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", visibleSubNodes[1][1], visibleSubNodes[1][2], category, mapID, 1, false)
+								table.insert(worldmapPins, pin)
+							elseif #visibleSubNodes > 1 then
+								-- Find most common node in cluster
+								local nodeCounts = {}
+								local maxCount = 0
+								local maxNodeID = visibleSubNodes[1][2]
+								for _, subNode in ipairs(visibleSubNodes) do
+									local subNodeID = subNode[2]
+									nodeCounts[subNodeID] = (nodeCounts[subNodeID] or 0) + 1
+									if nodeCounts[subNodeID] > maxCount then
+										maxCount = nodeCounts[subNodeID]
+										maxNodeID = subNodeID
+									end
+								end
 
-							-- Build multi-line tooltip info for each node type in the cluster
-							centerPin.clusterTooltipLines = centerPin.clusterTooltipLines or {}
-							wipe(centerPin.clusterTooltipLines)
-							local sortedNodes = {}
-							for subNodeID, sCount in pairs(nodeCounts) do
-								table.insert(sortedNodes, { id = subNodeID, count = sCount })
-							end
-							table.sort(sortedNodes, function(a, b) return a.count > b.count end)
+								-- 1. Create a cluster center pin
+								local centerPin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", clusterEncoded, maxNodeID, category, mapID, #visibleSubNodes, true)
+								centerPin.childPins = centerPin.childPins or {}
+								wipe(centerPin.childPins)
+								table.insert(worldmapPins, centerPin)
 
-							for _, item in ipairs(sortedNodes) do
-								local displayID = FarmerNodes:GetDisplayNode(category, item.id, mapID)
-								local nodeName = FarmerNodes.ReverseNodeIDs[category][displayID] or category
-								table.insert(centerPin.clusterTooltipLines, string.format("%s (x%d)", nodeName, item.count))
-							end
+								-- Build multi-line tooltip info for each node type in the cluster
+								centerPin.clusterTooltipLines = centerPin.clusterTooltipLines or {}
+								wipe(centerPin.clusterTooltipLines)
+								local sortedNodes = {}
+								for subNodeID, sCount in pairs(nodeCounts) do
+									table.insert(sortedNodes, { id = subNodeID, count = sCount })
+								end
+								table.sort(sortedNodes, function(a, b) return a.count > b.count end)
 
-							-- 2. Create sub-node pins connected to this center pin
-							for _, subNode in ipairs(subNodes) do
-								local subEncoded = subNode[1]
-								local subNodeID = subNode[2]
-								local subPin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", subEncoded, subNodeID, category, mapID, 1, false, centerPin)
-								table.insert(centerPin.childPins, subPin)
-								table.insert(worldmapPins, subPin)
+								for _, item in ipairs(sortedNodes) do
+									local displayID = FarmerNodes:GetDisplayNode(category, item.id, mapID)
+									local nodeName = FarmerNodes.ReverseNodeIDs[category][displayID] or category
+									table.insert(centerPin.clusterTooltipLines, string.format("%s (x%d)", nodeName, item.count))
+								end
+
+								-- 2. Create sub-node pins connected to this center pin
+								for _, subNode in ipairs(visibleSubNodes) do
+									local subEncoded = subNode[1]
+									local subNodeID = subNode[2]
+									local subPin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", subEncoded, subNodeID, category, mapID, 1, false, centerPin)
+									table.insert(centerPin.childPins, subPin)
+									table.insert(worldmapPins, subPin)
+								end
 							end
-						else
+						elseif FarmerNodes:IsNodeVisible(category, nodeID, mapID) then
 							-- Single-node cluster, render normally
 							local pin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", clusterEncoded, nodeID, category, mapID, 1, false)
 							table.insert(worldmapPins, pin)
@@ -157,8 +169,10 @@ function WorldMapModule.WorldMapDataProvider:RefreshAllData(fromOnShow)
 				local coords = zoneNodes[mapID]
 				if coords then
 					for encoded, nodeID in pairs(coords) do
-						local pin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", encoded, nodeID, category, mapID, 1, false)
-						table.insert(worldmapPins, pin)
+						if FarmerNodes:IsNodeVisible(category, nodeID, mapID) then
+							local pin = map:AcquirePin("FarmerNodesWorldMapPinTemplate", encoded, nodeID, category, mapID, 1, false)
+							table.insert(worldmapPins, pin)
+						end
 					end
 				end
 			end
@@ -391,9 +405,17 @@ end
 local contextMenuFrame
 
 function WorldMapModule:ShowPinContextMenu(pin, mapType)
+	local displayID = FarmerNodes:GetDisplayNode(pin.category, pin.nodeID, pin.zone)
+	local displayName = (FarmerNodes.ReverseNodeIDs[pin.category] and FarmerNodes.ReverseNodeIDs[pin.category][displayID]) or pin.title or "Node"
+
 	if MenuUtil and MenuUtil.CreateContextMenu then
 		MenuUtil.CreateContextMenu(pin, function(ownerRegion, rootDescription)
 			rootDescription:CreateTitle(pin.title or "Resource Node")
+			rootDescription:CreateButton("Hide All " .. displayName, function()
+				FarmerNodes:SetNodeFiltered(pin.category, displayID, true)
+				FarmerNodes:OnConfigChanged()
+				FarmerNodes:Print(string.format("Hidden all %s nodes. Re-enable in /fn -> Filters.", displayName))
+			end)
 			rootDescription:CreateButton("Delete Node", function()
 				FarmerNodes.Database:DeleteNode(pin.zone, pin.category, pin.coord)
 			end)
@@ -415,6 +437,11 @@ function WorldMapModule:ShowPinContextMenu(pin, mapType)
 		end
 		local menu = {
 			{ text = pin.title, isTitle = true },
+			{ text = "Hide All " .. displayName, func = function()
+				FarmerNodes:SetNodeFiltered(pin.category, displayID, true)
+				FarmerNodes:OnConfigChanged()
+				FarmerNodes:Print(string.format("Hidden all %s nodes. Re-enable in /fn -> Filters.", displayName))
+			end },
 			{ text = "Delete Node", func = function()
 				FarmerNodes.Database:DeleteNode(pin.zone, pin.category, pin.coord)
 			end },

@@ -377,6 +377,13 @@ local options = {
 			order = 2,
 			args = {}
 		},
+		filters = {
+			name = "Filters",
+			type = "group",
+			childGroups = "tab",
+			order = 2.5,
+			args = {}
+		},
 		imports = {
 			name = "Data Import",
 			type = "group",
@@ -532,8 +539,87 @@ local function BuildCategoryOptions()
 	end
 end
 
+-- Helper to dynamically populate per-node filter options
+local function BuildFilterOptions()
+	local filterArgs = options.args.filters.args
+	local orderedCategories = { "Mining", "Herb Gathering", "Fishing", "Extract Gas", "Treasure" }
+
+	for idx, category in ipairs(orderedCategories) do
+		local values = {}
+		local reverseList = FarmerNodes.ReverseNodeIDs and FarmerNodes.ReverseNodeIDs[category]
+		if reverseList then
+			for nodeID, name in pairs(reverseList) do
+				local icon = (FarmerNodes.NodeIcons and FarmerNodes.NodeIcons[nodeID])
+					or (FarmerNodes.DefaultCategoryIcons and FarmerNodes.DefaultCategoryIcons[category])
+				if icon then
+					values[nodeID] = string.format("|T%s:16:16:0:0:64:64:4:60:4:60|t %s", icon, name)
+				else
+					values[nodeID] = name
+				end
+			end
+		end
+
+		filterArgs[category] = {
+			name = category,
+			type = "group",
+			order = idx * 10,
+			args = {
+				desc = {
+					name = "Checked nodes are shown on the Minimap and World Map. Uncheck a node to hide it.",
+					type = "description",
+					order = 1,
+				},
+				showAll = {
+					name = "Show All",
+					desc = "Re-enable all " .. category .. " nodes.",
+					type = "execute",
+					func = function()
+						local profile = GetProfile()
+						profile.filters = profile.filters or {}
+						profile.filters[category] = {}
+						FarmerNodes:OnConfigChanged()
+					end,
+					order = 2,
+				},
+				hideAll = {
+					name = "Hide All",
+					desc = "Hide all " .. category .. " nodes.",
+					type = "execute",
+					func = function()
+						local profile = GetProfile()
+						profile.filters = profile.filters or {}
+						profile.filters[category] = {}
+						if reverseList then
+							for nodeID in pairs(reverseList) do
+								profile.filters[category][nodeID] = true
+							end
+						end
+						FarmerNodes:OnConfigChanged()
+					end,
+					order = 3,
+				},
+				nodes = {
+					name = category .. " Nodes",
+					type = "multiselect",
+					width = "full",
+					values = values,
+					get = function(_, key)
+						return not FarmerNodes:IsNodeFiltered(category, key)
+					end,
+					set = function(_, key, val)
+						FarmerNodes:SetNodeFiltered(category, key, not val)
+						FarmerNodes:OnConfigChanged()
+					end,
+					order = 10,
+				},
+			},
+		}
+	end
+end
+
 function Config:OnInitialize()
 	BuildCategoryOptions()
+	BuildFilterOptions()
 
 	LibStub("AceConfig-3.0"):RegisterOptionsTable("FarmerNodes", options)
 	-- Detach settings from the standard Blizzard Options panel

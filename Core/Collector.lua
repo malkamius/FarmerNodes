@@ -7,6 +7,9 @@ local spells = {}
 local activeCast = {}
 local cachedTooltipByCategory = {}
 local TOOLTIP_CACHE_TTL = 10
+local FISHING_TOOLTIP_CACHE_TTL = 30
+local FISHING_CACHE_MAX_DIST = 25
+local lastFishingLootTime = 0
 Collector.debug = false
 
 local function FormatDebugValue(val)
@@ -25,7 +28,12 @@ local spellIDToCategory = {
 	[9134]   = "Herb Gathering",  -- Herbalism Skill (Alternative)
 
 	-- Fishing
-	[7620]   = "Fishing",         -- Fishing (Standard)
+	[7620]   = "Fishing",         -- Fishing (Apprentice)
+	[7731]   = "Fishing",         -- Fishing (Journeyman)
+	[7732]   = "Fishing",         -- Fishing (Expert)
+	[18248]  = "Fishing",         -- Fishing (Artisan)
+	[33095]  = "Fishing",         -- Fishing (Master)
+	[131474] = "Fishing",         -- Fishing (Profession)
 	[131476] = "Fishing",         -- Fishing (Alternative)
 
 	-- Extract Gas
@@ -66,9 +74,13 @@ function Collector:OnEnable()
 	self:RegisterEvent("UNIT_SPELLCAST_SENT")
 	self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 	self:RegisterEvent("UNIT_SPELLCAST_STOP")
+	self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")
+	self:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
 	self:RegisterEvent("UNIT_SPELLCAST_FAILED", "SpellFailed")
 	self:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED", "SpellFailed")
 	self:RegisterEvent("CURSOR_CHANGED")
+	self:RegisterEvent("LOOT_READY", "HandleFishingLoot")
+	self:RegisterEvent("LOOT_OPENED", "HandleFishingLoot")
 
 	if not self.tooltipHooked and GameTooltip and GameTooltip.HookScript then
 		self.tooltipHooked = true
@@ -96,6 +108,23 @@ local function GetCategoryForSpell(spellID, spellName)
 	return nil
 end
 
+local function GetPlayerPosition()
+	local x, y, zoneID = FarmerNodes.HBD:GetPlayerZonePosition()
+	if (not x or not y or not zoneID) and C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+		local fallbackZone = C_Map.GetBestMapForUnit("player")
+		if fallbackZone then
+			local pos = C_Map.GetPlayerMapPosition(fallbackZone, "player")
+			if pos and pos.GetXY then
+				local fx, fy = pos:GetXY()
+				if fx and fy then
+					x, y, zoneID = fx, fy, fallbackZone
+				end
+			end
+		end
+	end
+	return x, y, zoneID
+end
+
 -- Cache only tooltips whose title matches a known node in FarmerNodes.NodeIDs
 function Collector:CacheTooltipNode()
 	if not IsWorldTooltip() then return end
@@ -104,22 +133,55 @@ function Collector:CacheTooltipNode()
 	if not FarmerNodes.NodeIDs then return end
 
 	local now = GetTime()
+	local x, y, zoneID = GetPlayerPosition()
 	for category, nodes in pairs(FarmerNodes.NodeIDs) do
 		if nodes[tooltipText] then
+			local prev = cachedTooltipByCategory[category]
 			cachedTooltipByCategory[category] = {
 				name = tooltipText,
 				time = now,
+				zoneID = zoneID,
+				x = x,
+				y = y,
 			}
+			if self.debug and (not prev or prev.name ~= tooltipText or (now - prev.time) > 2) then
+				FarmerNodes:Print(string.format("[Debug] CACHE cat=%s tip=%s",
+					FormatDebugValue(category), FormatDebugValue(tooltipText)))
+			end
+			if activeCast.category == category and not activeCast.recorded then
+				self:TryResolveAndRecord(category, tooltipText, "TOOLTIP")
+			end
 		end
 	end
 end
 
 function Collector:GetCachedTooltipNodeName(category)
 	local entry = cachedTooltipByCategory[category]
-	if entry and (GetTime() - entry.time) <= TOOLTIP_CACHE_TTL then
-		return entry.name
+	if not entry then return nil end
+
+	local ttl = (category == "Fishing") and FISHING_TOOLTIP_CACHE_TTL or TOOLTIP_CACHE_TTL
+	if (GetTime() - entry.time) > ttl then
+		return nil
 	end
-	return nil
+
+	if category == "Fishing" and entry.zoneID and entry.x and entry.y then
+		local px, py, pZoneID = GetPlayerPosition()
+		if pZoneID and pZoneID ~= entry.zoneID then
+			return nil
+		end
+		if px and py and pZoneID == entry.zoneID then
+			local yw, yh = FarmerNodes.HBD:GetZoneSize(pZoneID)
+			if yw and yw > 0 and yh and yh > 0 then
+				local dx = (px - entry.x) * yw
+				local dy = (py - entry.y) * yh
+				if (dx * dx + dy * dy) > (FISHING_CACHE_MAX_DIST * FISHING_CACHE_MAX_DIST) then
+					return nil
+				end
+			end
+		end
+	end
+
+	return entry.name
 end
 
 -- Helper to scan tooltip name
@@ -142,19 +204,7 @@ function Collector:RecordNode(category, targetName, source)
 		return false, "unknown_node"
 	end
 
-	local x, y, zoneID = FarmerNodes.HBD:GetPlayerZonePosition()
-	if (not x or not y or not zoneID) and C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
-		local fallbackZone = C_Map.GetBestMapForUnit("player")
-		if fallbackZone then
-			local pos = C_Map.GetPlayerMapPosition(fallbackZone, "player")
-			if pos and pos.GetXY then
-				local fx, fy = pos:GetXY()
-				if fx and fy then
-					x, y, zoneID = fx, fy, fallbackZone
-				end
-			end
-		end
-	end
+	local x, y, zoneID = GetPlayerPosition()
 
 	local added = false
 	local reason = "no_position"
@@ -200,7 +250,7 @@ function Collector:TryResolveAndRecord(category, candidateTarget, source)
 	if not targetName then
 		targetName = self:GetTooltipNodeName(category)
 	end
-	if not targetName and category ~= "Fishing" then
+	if not targetName then
 		targetName = self:GetCachedTooltipNodeName(category)
 	end
 
@@ -211,7 +261,8 @@ function Collector:TryResolveAndRecord(category, candidateTarget, source)
 	end
 
 	local reason = (candidateTarget and not issecretvalue(candidateTarget) and candidateTarget ~= "") and "unknown_node" or "no_target"
-	if self.debug and (source == "SENT" or source == "SUCCEEDED") then
+	local shouldLogSkip = (source == "SENT" or source == "LOOT" or source == "CHANNEL_STOP" or (source == "SUCCEEDED" and category ~= "Fishing"))
+	if self.debug and shouldLogSkip then
 		FarmerNodes:Print(string.format("[Debug] SKIP (%s) cat=%s target=%s reason=%s",
 			tostring(source), FormatDebugValue(category), FormatDebugValue(candidateTarget), reason))
 	end
@@ -245,6 +296,7 @@ function Collector:UNIT_SPELLCAST_SENT(event, unit, target, castGUID, spellID)
 end
 
 function Collector:CURSOR_CHANGED()
+	self:CacheTooltipNode()
 	if activeCast.category and not activeCast.recorded then
 		local tip = self:GetTooltipNodeName(activeCast.category)
 		if tip then
@@ -303,9 +355,67 @@ function Collector:UNIT_SPELLCAST_SUCCEEDED(event, unit, castGUID, spellID)
 		self:TryResolveAndRecord(category, activeCast.target, "SUCCEEDED")
 	end
 
-	-- Clear active cast and consumed category tooltip cache
+	-- Keep Fishing activeCast and tooltip cache alive through the fishing channel
+	if category ~= "Fishing" then
+		activeCast = {}
+		cachedTooltipByCategory[category] = nil
+	end
+end
+
+function Collector:UNIT_SPELLCAST_CHANNEL_START(event, unit, castGUID, spellID)
+	if issecretvalue(unit) or unit ~= "player" then return end
+
+	local spellName = GetSpellName(spellID)
+	local category = GetCategoryForSpell(spellID, spellName)
+	if not category and activeCast.category and (issecretvalue(spellID) or (activeCast.castGUID and castGUID and not issecretvalue(castGUID) and activeCast.castGUID == castGUID)) then
+		category = activeCast.category
+	end
+	if category ~= "Fishing" then return end
+
+	if activeCast.category ~= "Fishing" then
+		activeCast = {
+			spell = spellName,
+			spellID = (spellID and not issecretvalue(spellID)) and spellID or nil,
+			category = "Fishing",
+			target = nil,
+			castGUID = (castGUID and not issecretvalue(castGUID)) and castGUID or nil,
+			recorded = false,
+		}
+	end
+	activeCast.isChannel = true
+
+	if not activeCast.recorded then
+		self:TryResolveAndRecord("Fishing", activeCast.target, "CHANNEL_START")
+	end
+end
+
+function Collector:UNIT_SPELLCAST_CHANNEL_STOP(event, unit, castGUID, spellID)
+	if issecretvalue(unit) or unit ~= "player" then return end
+	if activeCast.category ~= "Fishing" then return end
+
+	if not activeCast.recorded then
+		self:TryResolveAndRecord("Fishing", activeCast.target, "CHANNEL_STOP")
+	end
+	if self.debug then
+		local spellName = GetSpellName(spellID)
+		FarmerNodes:Print(string.format("[Debug] CHANNEL_STOP cat=%s spell=%s (%s) recorded=%s",
+			FormatDebugValue(activeCast.category), FormatDebugValue(spellName), FormatDebugValue(spellID),
+			tostring(activeCast.recorded == true)))
+	end
 	activeCast = {}
-	cachedTooltipByCategory[category] = nil
+end
+
+function Collector:HandleFishingLoot(event)
+	if not (IsFishingLoot and IsFishingLoot()) then return end
+
+	local now = GetTime()
+	if (now - lastFishingLootTime) < 0.5 then return end
+	lastFishingLootTime = now
+
+	if activeCast.category == "Fishing" and activeCast.recorded then return end
+
+	local candidate = (activeCast.category == "Fishing") and activeCast.target or nil
+	self:TryResolveAndRecord("Fishing", candidate, "LOOT")
 end
 
 FarmerNodes.Collector = Collector

@@ -30,6 +30,7 @@ A premium, performance-optimized resource node tracking addon for World of Warcr
 * **Flexible Display Modes**: Configure whether nodes are shown as their exact harvested resource, their most likely base resource (e.g. Fel Iron instead of Khorium), or their highest level potential resource.
 * **LibDBIcon Minimap Button**: Includes a modern settings button featuring a custom fantasy compass icon. Fully compatible with minimap button managers (like MBB) to keep your UI clean.
 * **In-UI Keybindings**: Easily assign hotkeys directly from the settings panel to quickly toggle Minimap and World Map icons on/off.
+* **Per-Node Filtering**: Show or hide individual resource node types per category from the **Filters** tab in `/fn`, or right-click any World Map pin to hide all nodes of that type.
 
 ### 4. Database Maintenance & Import
 * **GatherMate2 Migration**: Directly import your own harvested coordinates from local GatherMate2 SavedVariables.
