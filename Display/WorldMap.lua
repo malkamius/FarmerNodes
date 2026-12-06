@@ -320,8 +320,18 @@ function FarmerNodesWorldMapPinMixin:OnMouseEnter()
 		for _, line in ipairs(self.clusterTooltipLines) do
 			GameTooltip:AddLine(line, 1, 1, 1)
 		end
+		if self.childPins and #self.childPins > 0 then
+			local coords = {}
+			for _, subPin in ipairs(self.childPins) do
+				if subPin.coord then
+					table.insert(coords, subPin.coord)
+				end
+			end
+			FarmerNodes:AddLootHistoryToTooltip(GameTooltip, self.category, self.zone, coords)
+		end
 	else
 		GameTooltip:SetText(self.title, 1, 1, 1)
+		FarmerNodes:AddLootHistoryToTooltip(GameTooltip, self.category, self.zone, self.coord)
 	end
 	GameTooltip:Show()
 

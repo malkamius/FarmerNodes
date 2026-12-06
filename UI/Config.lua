@@ -62,6 +62,14 @@ local options = {
 					set = function(_, val) GetProfile().minimapTooltips = val; FarmerNodes:OnConfigChanged() end,
 					order = 30,
 				},
+				showLootHistory = {
+					name = "Show Node Loot History",
+					desc = "Record items looted from gathered nodes and display them on map and minimap pin tooltips.",
+					type = "toggle",
+					get = function() return GetProfile().showLootHistory ~= false end,
+					set = function(_, val) GetProfile().showLootHistory = val; FarmerNodes:OnConfigChanged() end,
+					order = 35,
+				},
 				worldMapIconsInteractive = {
 					name = "Interactive World Map Icons",
 					desc = "Allows hovering and right-clicking icons on the World Map.",
@@ -415,6 +423,18 @@ local options = {
 						FarmerNodes:Print("Database swept and duplicate coordinates successfully removed.")
 					end,
 					order = 10,
+				},
+				clearLootHistory = {
+					name = "Clear Node Loot History",
+					desc = "Erase all recorded per-node loot history across all categories and zones.",
+					type = "execute",
+					confirm = true,
+					confirmText = "Clear all recorded per-node loot history?",
+					func = function()
+						FarmerNodes.Database:ClearLootHistory()
+						FarmerNodes:Print("All node loot history has been cleared.")
+					end,
+					order = 15,
 				},
 			}
 		}

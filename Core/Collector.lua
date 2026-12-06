@@ -10,6 +10,10 @@ local TOOLTIP_CACHE_TTL = 10
 local FISHING_TOOLTIP_CACHE_TTL = 30
 local FISHING_CACHE_MAX_DIST = 25
 local lastFishingLootTime = 0
+local lastGatheredNode = nil
+local lootWindowRecorded = false
+local LOOT_MATCH_WINDOW = 8
+local FISHING_LOOT_MATCH_WINDOW = 35
 Collector.debug = false
 
 local function FormatDebugValue(val)
@@ -79,8 +83,9 @@ function Collector:OnEnable()
 	self:RegisterEvent("UNIT_SPELLCAST_FAILED", "SpellFailed")
 	self:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED", "SpellFailed")
 	self:RegisterEvent("CURSOR_CHANGED")
-	self:RegisterEvent("LOOT_READY", "HandleFishingLoot")
-	self:RegisterEvent("LOOT_OPENED", "HandleFishingLoot")
+	self:RegisterEvent("LOOT_READY", "HandleLoot")
+	self:RegisterEvent("LOOT_OPENED", "HandleLoot")
+	self:RegisterEvent("LOOT_CLOSED", "HandleLootClosed")
 
 	if not self.tooltipHooked and GameTooltip and GameTooltip.HookScript then
 		self.tooltipHooked = true
@@ -208,6 +213,7 @@ function Collector:RecordNode(category, targetName, source)
 
 	local added = false
 	local reason = "no_position"
+	local resolvedEncoded
 	if x and y and zoneID then
 		-- Vector offset for floating nodes (Fishing bobs & Gas clouds)
 		-- Offset 15 yards in the player's facing direction
@@ -223,7 +229,18 @@ function Collector:RecordNode(category, targetName, source)
 			end
 		end
 
-		added, reason = FarmerNodes.Database:AddNodeChecked(zoneID, x, y, category, targetName)
+		added, reason, resolvedEncoded = FarmerNodes.Database:AddNodeChecked(zoneID, x, y, category, targetName)
+		if resolvedEncoded then
+			lastGatheredNode = {
+				zoneID = zoneID,
+				category = category,
+				encoded = resolvedEncoded,
+				time = GetTime(),
+				x = x,
+				y = y,
+			}
+			lootWindowRecorded = false
+		end
 	end
 
 	if self.debug then
@@ -283,6 +300,7 @@ function Collector:UNIT_SPELLCAST_SENT(event, unit, target, castGUID, spellID)
 	end
 	if not category then return end
 
+	lootWindowRecorded = false
 	activeCast = {
 		spell = spellName,
 		spellID = (spellID and not issecretvalue(spellID)) and spellID or nil,
@@ -405,17 +423,105 @@ function Collector:UNIT_SPELLCAST_CHANNEL_STOP(event, unit, castGUID, spellID)
 	activeCast = {}
 end
 
-function Collector:HandleFishingLoot(event)
-	if not (IsFishingLoot and IsFishingLoot()) then return end
+local function IsCreatureLoot(slot)
+	if not GetLootSourceInfo then return false end
+	local sources = { GetLootSourceInfo(slot) }
+	for i = 1, #sources, 2 do
+		local guid = sources[i]
+		if guid and not issecretvalue(guid) and type(guid) == "string" then
+			if guid:find("^Creature%-") or guid:find("^Vehicle%-") then
+				return true
+			end
+		end
+	end
+	return false
+end
 
+function Collector:RecordLootWindowItems(nodeInfo)
+	if not nodeInfo or not nodeInfo.zoneID or not nodeInfo.category or not nodeInfo.encoded then return 0 end
+	local numItems = GetNumLootItems and GetNumLootItems() or 0
+	if numItems == 0 then return 0 end
+
+	local itemSlotType = (Enum and Enum.LootSlotType and Enum.LootSlotType.Item) or LOOT_SLOT_ITEM or 1
+	local recordedCount = 0
+
+	for slot = 1, numItems do
+		local slotType = GetLootSlotType and GetLootSlotType(slot)
+		if slotType == itemSlotType and not IsCreatureLoot(slot) then
+			local link = GetLootSlotLink and GetLootSlotLink(slot)
+			if link and not issecretvalue(link) then
+				local itemID = tonumber(link:match("item:(%d+)"))
+				if itemID then
+					local _, _, quantity = GetLootSlotInfo(slot)
+					if issecretvalue(quantity) or type(quantity) ~= "number" or quantity < 1 then
+						quantity = 1
+					end
+					FarmerNodes.Database:RecordNodeLoot(nodeInfo.zoneID, nodeInfo.category, nodeInfo.encoded, itemID, quantity)
+					recordedCount = recordedCount + 1
+					if self.debug then
+						FarmerNodes:Print(string.format("[Debug] LOOT cat=%s item=%d qty=%d",
+							FormatDebugValue(nodeInfo.category), itemID, quantity))
+					end
+				end
+			end
+		end
+	end
+
+	return recordedCount
+end
+
+function Collector:HandleLoot(event)
 	local now = GetTime()
-	if (now - lastFishingLootTime) < 0.5 then return end
-	lastFishingLootTime = now
+	local isFishing = IsFishingLoot and IsFishingLoot()
 
-	if activeCast.category == "Fishing" and activeCast.recorded then return end
+	if isFishing and (now - lastFishingLootTime) >= 0.5 then
+		lastFishingLootTime = now
+		if not (activeCast.category == "Fishing" and activeCast.recorded) then
+			local candidate = (activeCast.category == "Fishing") and activeCast.target or nil
+			self:TryResolveAndRecord("Fishing", candidate, "LOOT")
+		end
+	end
 
-	local candidate = (activeCast.category == "Fishing") and activeCast.target or nil
-	self:TryResolveAndRecord("Fishing", candidate, "LOOT")
+	if lootWindowRecorded or not lastGatheredNode then return end
+	if not (FarmerNodes.db and FarmerNodes.db.profile and FarmerNodes.db.profile.showLootHistory ~= false) then return end
+
+	local matched = false
+	if isFishing then
+		if lastGatheredNode.category == "Fishing" and (now - lastGatheredNode.time) <= FISHING_LOOT_MATCH_WINDOW then
+			matched = true
+			local px, py, pZoneID = GetPlayerPosition()
+			if pZoneID and pZoneID ~= lastGatheredNode.zoneID then
+				matched = false
+			elseif px and py and lastGatheredNode.x and lastGatheredNode.y then
+				local yw, yh = FarmerNodes.HBD:GetZoneSize(lastGatheredNode.zoneID)
+				if yw and yw > 0 and yh and yh > 0 then
+					local dx = (px - lastGatheredNode.x) * yw
+					local dy = (py - lastGatheredNode.y) * yh
+					if (dx * dx + dy * dy) > ((FISHING_CACHE_MAX_DIST + 15) * (FISHING_CACHE_MAX_DIST + 15)) then
+						matched = false
+					end
+				end
+			end
+		end
+	else
+		if lastGatheredNode.category ~= "Fishing" and (now - lastGatheredNode.time) <= LOOT_MATCH_WINDOW then
+			matched = true
+		end
+	end
+
+	if matched then
+		self:RecordLootWindowItems(lastGatheredNode)
+		if (GetNumLootItems and GetNumLootItems() or 0) > 0 then
+			lootWindowRecorded = true
+		end
+	end
+end
+
+function Collector:HandleLootClosed()
+	lootWindowRecorded = false
+	if lastGatheredNode and lastGatheredNode.category ~= "Fishing" then
+		lastGatheredNode = nil
+	end
 end
 
 FarmerNodes.Collector = Collector

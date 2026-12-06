@@ -27,6 +27,7 @@ local defaults = {
 		worldmapAlpha = isForever and 0.3 or 1.0,
 		trackDistance = isForever and 105 or 15,
 		minimapTooltips = true,
+		showLootHistory = true,
 		worldMapIconsInteractive = true,
 		enableGrouping = false,
 		disableMinimapCluster = true,
@@ -87,6 +88,7 @@ function FarmerNodes:OnInitialize()
 	FarmerNodesDB.clusterCounts = FarmerNodesDB.clusterCounts or {}
 	FarmerNodesDB.clusterRadii = FarmerNodesDB.clusterRadii or {}
 	FarmerNodesDB.clusterSubNodes = FarmerNodesDB.clusterSubNodes or {}
+	FarmerNodesDB.lootHistory = FarmerNodesDB.lootHistory or {}
 	
 	-- Categories are initialized in Database.lua, but we check/set them here safely
 	local categories = {
@@ -102,6 +104,7 @@ function FarmerNodes:OnInitialize()
 		FarmerNodesDB.clusterCounts[category] = FarmerNodesDB.clusterCounts[category] or {}
 		FarmerNodesDB.clusterRadii[category] = FarmerNodesDB.clusterRadii[category] or {}
 		FarmerNodesDB.clusterSubNodes[category] = FarmerNodesDB.clusterSubNodes[category] or {}
+		FarmerNodesDB.lootHistory[category] = FarmerNodesDB.lootHistory[category] or {}
 	end
 
 	self:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -309,4 +312,88 @@ function FarmerNodes:IsNodeVisible(category, nodeID, zoneID)
 		return false
 	end
 	return true
+end
+
+function FarmerNodes:AddLootHistoryToTooltip(tooltip, category, zoneID, coords)
+	if not tooltip or not category or not zoneID or not coords then return end
+	if not self.db or not self.db.profile or self.db.profile.showLootHistory == false then return end
+	if not self.Database or not self.Database.GetNodeLoot then return end
+
+	local aggregated = {}
+	local hasItems = false
+	if type(coords) == "table" then
+		for _, encoded in ipairs(coords) do
+			local loot = self.Database:GetNodeLoot(zoneID, category, encoded)
+			if loot then
+				for itemID, count in pairs(loot) do
+					if type(itemID) == "number" and type(count) == "number" and count > 0 then
+						aggregated[itemID] = (aggregated[itemID] or 0) + count
+						hasItems = true
+					end
+				end
+			end
+		end
+	else
+		local loot = self.Database:GetNodeLoot(zoneID, category, coords)
+		if loot then
+			for itemID, count in pairs(loot) do
+				if type(itemID) == "number" and type(count) == "number" and count > 0 then
+					aggregated[itemID] = count
+					hasItems = true
+				end
+			end
+		end
+	end
+
+	if not hasItems then return end
+
+	local items = {}
+	for itemID, count in pairs(aggregated) do
+		table.insert(items, { itemID = itemID, count = count })
+	end
+	table.sort(items, function(a, b)
+		if a.count ~= b.count then
+			return a.count > b.count
+		end
+		return a.itemID < b.itemID
+	end)
+
+	tooltip:AddLine("Loot History", 1, 0.82, 0)
+
+	local maxDisplay = math.min(#items, 8)
+	for i = 1, maxDisplay do
+		local item = items[i]
+		local name, _, quality, _, _, _, _, _, _, icon
+		if C_Item and C_Item.GetItemInfo then
+			name, _, quality, _, _, _, _, _, _, icon = C_Item.GetItemInfo(item.itemID)
+		elseif GetItemInfo then
+			name, _, quality, _, _, _, _, _, _, icon = GetItemInfo(item.itemID)
+		end
+
+		if not name then
+			if C_Item and C_Item.GetItemNameByID then
+				name = C_Item.GetItemNameByID(item.itemID)
+			end
+			if C_Item and C_Item.RequestLoadItemDataByID then
+				C_Item.RequestLoadItemDataByID(item.itemID)
+			end
+			name = name or ("Item #" .. tostring(item.itemID))
+		end
+
+		local r, g, b = 1, 1, 1
+		if quality ~= nil then
+			if C_Item and C_Item.GetItemQualityColor then
+				r, g, b = C_Item.GetItemQualityColor(quality)
+			elseif GetItemQualityColor then
+				r, g, b = GetItemQualityColor(quality)
+			end
+		end
+
+		local leftText = icon and string.format("|T%s:14:14:0:0:64:64:4:60:4:60|t %s", icon, name) or name
+		tooltip:AddDoubleLine(leftText, "x" .. tostring(item.count), r, g, b, 0.85, 0.85, 0.85)
+	end
+
+	if #items > maxDisplay then
+		tooltip:AddLine(string.format("... and %d more", #items - maxDisplay), 0.7, 0.7, 0.7)
+	end
 end

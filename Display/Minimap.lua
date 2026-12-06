@@ -102,7 +102,7 @@ end
 -- Minimap Pins Rendering
 -- ==========================================
 
-function MinimapModule:GetMinimapPin(coord, nodeID, category, count)
+function MinimapModule:GetMinimapPin(coord, nodeID, category, count, subCoords)
 	local pin = next(pinCache)
 	if pin then
 		pinCache[pin] = nil
@@ -134,6 +134,7 @@ function MinimapModule:GetMinimapPin(coord, nodeID, category, count)
 			if FarmerNodes.db.profile.minimapTooltips and self.title then
 				GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
 				GameTooltip:SetText(self.title, 1, 1, 1)
+				FarmerNodes:AddLootHistoryToTooltip(GameTooltip, self.category, self.zone, self.subCoords or self.coord)
 				GameTooltip:Show()
 			end
 		end)
@@ -160,6 +161,7 @@ function MinimapModule:GetMinimapPin(coord, nodeID, category, count)
 	pin.category = category
 	pin.zone = zoneID
 	pin.count = count or 1
+	pin.subCoords = subCoords
 	local displayID = FarmerNodes:GetDisplayNode(category, nodeID, zoneID)
 	pin.title = FarmerNodes.ReverseNodeIDs[category][displayID] or category
 
@@ -194,6 +196,7 @@ function MinimapModule:RecycleMinimapPin(pin)
 	pin.title = nil
 	pin.wx = nil
 	pin.wy = nil
+	pin.subCoords = nil
 	pinCache[pin] = true
 end
 
@@ -245,14 +248,17 @@ function MinimapModule:UpdateMiniMap(force)
 					local count = 1
 					local effectiveNodeID = nodeID
 					local isVisible = true
+					local visibleSubCoords = nil
 					local subNodes = enableGrouping and FarmerNodesDB.clusterSubNodes[category] and FarmerNodesDB.clusterSubNodes[category][zoneID] and FarmerNodesDB.clusterSubNodes[category][zoneID][encoded]
 					if subNodes then
 						local visibleCount = 0
 						local firstVisibleID = nil
 						local primaryVisible = false
+						visibleSubCoords = {}
 						for _, subNode in ipairs(subNodes) do
 							if FarmerNodes:IsNodeVisible(category, subNode[2], zoneID) then
 								visibleCount = visibleCount + 1
+								table.insert(visibleSubCoords, subNode[1])
 								if not firstVisibleID then
 									firstVisibleID = subNode[2]
 								end
@@ -285,10 +291,12 @@ function MinimapModule:UpdateMiniMap(force)
 								local pinKey = category .. "_" .. encoded
 								local pin = activePins[pinKey]
 								if not pin then
-									pin = self:GetMinimapPin(encoded, effectiveNodeID, category, count)
+									pin = self:GetMinimapPin(encoded, effectiveNodeID, category, count, visibleSubCoords)
 									pin.wx = wx
 									pin.wy = wy
 									activePins[pinKey] = pin
+								else
+									pin.subCoords = visibleSubCoords
 								end
 								keepPins[pinKey] = true
 							end

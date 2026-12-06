@@ -537,6 +537,19 @@ function FarmerNodes:GetNodeIcon(category, nodeID, zoneID)
 	return self.NodeIcons[displayID] or self.DefaultCategoryIcons[category] or "Interface\\Icons\\INV_Misc_QuestionMark"
 end
 
+local function MergeNodeLoot(category, zoneID, fromEncoded, toEncoded)
+	if not category or not zoneID or not fromEncoded or not toEncoded or fromEncoded == toEncoded then return end
+	local catLoot = FarmerNodesDB.lootHistory and FarmerNodesDB.lootHistory[category]
+	local zoneLoot = catLoot and catLoot[zoneID]
+	if not zoneLoot or not zoneLoot[fromEncoded] then return end
+
+	zoneLoot[toEncoded] = zoneLoot[toEncoded] or {}
+	for itemID, count in pairs(zoneLoot[fromEncoded]) do
+		zoneLoot[toEncoded][itemID] = (zoneLoot[toEncoded][itemID] or 0) + count
+	end
+	zoneLoot[fromEncoded] = nil
+end
+
 -- Direct database add (unconditional)
 function Database:AddNode(zoneID, x, y, category, nodeName)
 	if not zoneID or not x or not y or not category or not nodeName then return end
@@ -556,6 +569,7 @@ function Database:AddNode(zoneID, x, y, category, nodeName)
 	FarmerNodes:DispatchEvent("OnDatabaseUpdated", zoneID, category, encoded, nodeID, "ADD")
 	local canonicalName = FarmerNodes.ReverseNodeIDs[category][nodeID] or nodeName
 	FarmerNodes:SendMessage("FarmerNodes_NodeAdded", zoneID, category, encoded, canonicalName)
+	return encoded
 end
 
 local DEFAULT_DEDUP_RANGE = 15
@@ -573,16 +587,18 @@ end
 
 -- Checked database add (checks for duplicates and rare node replacements)
 function Database:AddNodeChecked(zoneID, x, y, category, nodeName)
-	if not zoneID or not x or not y or not category or not nodeName then return false, "invalid_args" end
-	if FarmerNodes.db.profile.dbLocks[category] then return false, "locked" end
+	if not zoneID or not x or not y or not category or not nodeName then return false, "invalid_args", nil end
+	if FarmerNodes.db.profile.dbLocks[category] then return false, "locked", nil end
 
 	local categoryNodes = FarmerNodes.NodeIDs[category]
 	local nodeID = categoryNodes and categoryNodes[nodeName]
-	if not nodeID then return false, "unknown_node" end
+	if not nodeID then return false, "unknown_node", nil end
 
 	local range = GetDedupRange(category)
 	local skipAdd = false
 	local skipReason
+	local existingEncoded
+	local replacedCoords = {}
 
 	-- Search for nearby nodes
 	local db = FarmerNodesDB.nodes[category][zoneID]
@@ -600,18 +616,21 @@ function Database:AddNodeChecked(zoneID, x, y, category, nodeName)
 					if existingID == nodeID then
 						skipAdd = true
 						skipReason = string.format("duplicate(%.1fyd)", math.sqrt(distSq))
+						existingEncoded = encoded
 						break
 					end
 
 					-- If we are adding a rare node that replaces the existing base node
 					if FarmerNodes.RareNodes[nodeID] and FarmerNodes.RareNodes[nodeID][existingID] then
 						db[encoded] = nil -- remove base node
+						table.insert(replacedCoords, encoded)
 						FarmerNodes:DispatchEvent("OnDatabaseUpdated", zoneID, category, encoded, existingID, "DELETE")
 						FarmerNodes:SendMessage("FarmerNodes_NodeDeleted", zoneID, category, encoded)
 					-- If the existing node is a rare spawn that replaces the one we are trying to add, skip adding
 					elseif FarmerNodes.RareNodes[existingID] and FarmerNodes.RareNodes[existingID][nodeID] then
 						skipAdd = true
 						skipReason = "rare_exists"
+						existingEncoded = encoded
 						break
 					end
 				end
@@ -620,11 +639,46 @@ function Database:AddNodeChecked(zoneID, x, y, category, nodeName)
 	end
 
 	if not skipAdd then
-		self:AddNode(zoneID, x, y, category, nodeName)
-		return true, "added"
+		local newEncoded = self:AddNode(zoneID, x, y, category, nodeName)
+		if newEncoded then
+			for _, oldEncoded in ipairs(replacedCoords) do
+				MergeNodeLoot(category, zoneID, oldEncoded, newEncoded)
+			end
+		end
+		return true, "added", newEncoded
 	end
 
-	return false, skipReason or "skipped"
+	return false, skipReason or "skipped", existingEncoded
+end
+
+-- Records looted item counts for a node coordinate
+function Database:RecordNodeLoot(zoneID, category, encoded, itemID, quantity)
+	if not zoneID or not category or not encoded or not itemID then return end
+	quantity = (type(quantity) == "number" and quantity > 0) and quantity or 1
+
+	FarmerNodesDB.lootHistory = FarmerNodesDB.lootHistory or {}
+	FarmerNodesDB.lootHistory[category] = FarmerNodesDB.lootHistory[category] or {}
+	FarmerNodesDB.lootHistory[category][zoneID] = FarmerNodesDB.lootHistory[category][zoneID] or {}
+	FarmerNodesDB.lootHistory[category][zoneID][encoded] = FarmerNodesDB.lootHistory[category][zoneID][encoded] or {}
+
+	local nodeLoot = FarmerNodesDB.lootHistory[category][zoneID][encoded]
+	nodeLoot[itemID] = (nodeLoot[itemID] or 0) + quantity
+end
+
+-- Returns looted item counts table ([itemID] = count) for a node coordinate
+function Database:GetNodeLoot(zoneID, category, encoded)
+	if not zoneID or not category or not encoded then return nil end
+	local catLoot = FarmerNodesDB.lootHistory and FarmerNodesDB.lootHistory[category]
+	local zoneLoot = catLoot and catLoot[zoneID]
+	return zoneLoot and zoneLoot[encoded] or nil
+end
+
+-- Clears all recorded node loot history
+function Database:ClearLootHistory()
+	FarmerNodesDB.lootHistory = {}
+	for category in pairs(FarmerNodes.Categories) do
+		FarmerNodesDB.lootHistory[category] = {}
+	end
 end
 
 -- Deletes a node by ID and coordinate
@@ -636,6 +690,9 @@ function Database:DeleteNode(zoneID, category, encoded)
 	if db and db[encoded] then
 		local nodeID = db[encoded]
 		db[encoded] = nil
+		if FarmerNodesDB.lootHistory and FarmerNodesDB.lootHistory[category] and FarmerNodesDB.lootHistory[category][zoneID] then
+			FarmerNodesDB.lootHistory[category][zoneID][encoded] = nil
+		end
 		-- Hook recalculation
 		self:RecalculateClusters(category, zoneID)
 		FarmerNodes:DispatchEvent("OnDatabaseUpdated", zoneID, category, encoded, nodeID, "DELETE")
@@ -664,17 +721,21 @@ function Database:SweepDatabase()
 
 								if distSq <= range * range then
 									if id1 == id2 then
-										toRemove[c2] = true
+										toRemove[c2] = c1
 									elseif FarmerNodes.RareNodes[id1] and FarmerNodes.RareNodes[id1][id2] then
-										toRemove[c2] = true -- Remove standard node in favor of rare node
+										toRemove[c2] = c1 -- Remove standard node in favor of rare node
 									end
 								end
 							end
 						end
 					end
-					for c in pairs(toRemove) do
+					for c, targetCoord in pairs(toRemove) do
 						local oldID = coords[c]
 						coords[c] = nil
+						MergeNodeLoot(category, zoneID, c, targetCoord)
+						if FarmerNodesDB.lootHistory and FarmerNodesDB.lootHistory[category] and FarmerNodesDB.lootHistory[category][zoneID] then
+							FarmerNodesDB.lootHistory[category][zoneID][c] = nil
+						end
 						FarmerNodes:DispatchEvent("OnDatabaseUpdated", zoneID, category, c, oldID, "DELETE")
 					end
 					if next(toRemove) then
